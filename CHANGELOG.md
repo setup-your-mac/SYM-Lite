@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## 2.0.0b3 - 18-Nov-2026
+## 2.0.0b4 - 03-Dec-2026
 - A fresh Mac (no Homebrew) now needs one run instead of two: Homebrew casks and formulae are no longer hidden when `brew` is missing; they're listed (interactive) or accepted (silent) and run after the Installomator `homebrew` label installs Homebrew
 - When Homebrew items are selected, the Installomator `homebrew` label moves to the front of the run (interactive mode sorts by display name; silent mode keeps CSV order); when Homebrew is missing and the label isn't selected (or isn't in the Parameter 5 allowlist), SYM-Lite adds it
 - When Homebrew items are selected, Jamf policy items run after them (keeping their relative order), so a policy that checks the user's login shell sees Homebrew's tools
@@ -14,6 +14,10 @@ All notable changes to this project are documented in this file.
 - **Breaking:** selection and completion dialog height (`dialogHeight`) moved from Parameter 6 to Parameter 8; update Jamf policies that set Parameter 6 to a height (otherwise the number becomes the selection dialog title and the height falls back to `675`)
 - Parameter 6 sets the selection dialog title (default: `Setup Your Mac Lite: Developer Edition`); it also titles the "No selectable items" dialog
 - Parameter 7 replaces the selection dialog's built-in greeting, verbatim (swiftDialog renders `\n` and Markdown); "Select at least one item" is still appended; silent mode ignores Parameters 6 and 7
+- Homebrew cask command-line binaries (e.g., `claude`, `codex`, `op`): after install, SYM-Lite removes `com.apple.quarantine` from the real file (symlinks resolved) as the logged-in user, only when it's a Mach-O signed with Developer ID Application and hardened runtime; otherwise it logs a `[WARNING]` and keeps the flag; this prevents a hidden Gatekeeper prompt (a ~5-minute block, then kill) when a later Jamf policy runs the binary and the online notarization check fails (e.g., behind a TLS-inspecting proxy); disable with `homebrewAutoRemoveQuarantineCLI="false"`; `.app` handling (`homebrewAutoRemoveQuarantine`) is unchanged
+- Homebrew commands set `HOMEBREW_NO_INSTALL_CLEANUP=1`, so an install no longer prunes other formulae or the user's caches
+- swiftDialog Inspect Mode output no longer leaks unprefixed `[SWIFTDIALOG]` lines into the Jamf policy log
+- "Dialog did not close … requesting quit" now logs as `[INFO]` (was `[WARNING]`); Total Elapsed Time is logged once (was twice)
 
 ## 1.6.0 - 10-Oct-2026
 - When `git` is missing (no Xcode, Command Line Tools, or brewed `git`), SYM-Lite installs Apple's Command Line Tools as `root` via `softwareupdate` so Homebrew isn't left degraded; logic adapted from Rich Trouton's `install_xcode_command_line_tools.sh`; disable with `homebrewAutoInstallCommandLineTools="false"` (Issue #27)

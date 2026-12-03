@@ -1,6 +1,6 @@
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/Setup-Your-Mac/SYM-Lite?display_name=tag) ![GitHub issues](https://img.shields.io/github/issues-raw/Setup-Your-Mac/SYM-Lite) ![GitHub closed issues](https://img.shields.io/github/issues-closed-raw/Setup-Your-Mac/SYM-Lite) ![GitHub pull requests](https://img.shields.io/github/issues-pr-raw/Setup-Your-Mac/SYM-Lite) ![GitHub closed pull requests](https://img.shields.io/github/issues-pr-closed-raw/Setup-Your-Mac/SYM-Lite) [![swiftDialog](https://img.shields.io/badge/swiftDialog-Enabled-blue)](https://swiftdialog.app) [![Semgrep Security Scan](https://img.shields.io/badge/security%20scanned%20by-Semgrep-00C7B7?style=flat&logo=semgrep&logoColor=white)](https://semgrep.dev)
 
-# SYM-Lite (2.0.0b3)
+# SYM-Lite (2.0.0b4)
 
 > **SYM-Lite** is a lean, purpose-built script for executing MDM-agnostic [Installomator labels](https://github.com/Installomator/Installomator/tree/main/fragments/labels) and [Homebrew](https://brew.sh) casks / formulas, as well as Jamf Pro-specific [policy triggers](https://learn.jamf.com/r/en-US/jamf-pro-documentation-current/Triggers_for_Policies), all through a unified [swiftDialog](https://swiftdialog.app) selection and reporting interface.
 
@@ -430,10 +430,10 @@ swiftDialog's [Inspect Mode](https://swiftdialog.app/advanced/inspect-mode/) use
 3. Metadata (optional): when `homebrewUpdateBeforeInstall="true"`, once per run, run `brew update` as the logged-in user; skipped with a `[WARNING]` if `git` is still missing
 4. Completion directories: when `homebrewCreateCompletionDirectories="true"`, once per run, create `share/zsh/site-functions` and `share/fish/vendor_completions.d` under the brew prefix as the logged-in user
 5. Trust: `brew trust` for configured third-party tap items (`user/tap/name`) when `homebrewAutoTrustItems="true"`
-6. Execute: `brew install` (or `--cask`; adds `--appdir=~/Applications` for non-admin users) as the logged-in user with `HOMEBREW_NO_SUDO=1`
+6. Execute: `brew install` (or `--cask`; adds `--appdir=~/Applications` for non-admin users) as the logged-in user with `HOMEBREW_NO_SUDO=1` and `HOMEBREW_NO_INSTALL_CLEANUP=1` (so an install doesn't prune other formulae or the user's caches)
 7. Inspect Mode: Path monitoring only
 8. Post-check: Exit code + path validation; a successful install whose output reports child-process or permission errors logs a `[WARNING]` and reports "Ready to use; Homebrew reported warnings"
-9. Quarantine (optional): when `homebrewAutoRemoveQuarantine="true"` and the cask validation path is an `.app`, run `spctl --assess --type execute`; only if Gatekeeper accepts, remove `com.apple.quarantine` as the logged-in user (`xattr -drs`) so first launch skips the "downloaded from the Internet" prompt
+9. Quarantine (optional): when `homebrewAutoRemoveQuarantine="true"` and the cask validation path is an `.app`, run `spctl --assess --type execute`; only if Gatekeeper accepts, remove `com.apple.quarantine` as the logged-in user (`xattr -drs`) so first launch skips the "downloaded from the Internet" prompt; when `homebrewAutoRemoveQuarantineCLI="true"` (default) and the cask validation path isn't an `.app` (a command-line binary such as `claude`, `codex`, or `op`), resolve symlinks to the real file and, only if `codesign` verifies a Mach-O signed with Developer ID Application and hardened runtime, remove `com.apple.quarantine` from it as the logged-in user (`xattr -d`), so a later Jamf policy that runs the binary can't hang on a hidden Gatekeeper prompt when the online notarization check fails (e.g., behind a TLS-inspecting proxy); otherwise log a `[WARNING]` and keep the flag (`spctl` can't assess bare Mach-O binaries)
 
 ### Jamf Policy Items
 1. Pre-check: If validation path exists → skip
@@ -459,6 +459,7 @@ swiftDialog's [Inspect Mode](https://swiftdialog.app/advanced/inspect-mode/) use
 | `homebrewAutoInstallCommandLineTools` | `"true"` | When no `git` is found, install Apple's Command Line Tools as `root` via `softwareupdate` before first Homebrew use, so `brew update` and taps work; `"false"` only logs a `[WARNING]` |
 | `homebrewAutoTrustItems` | `"true"` | Run `brew trust` for configured third-party tap items (`user/tap/name`) before install |
 | `homebrewAutoRemoveQuarantine` | `"false"` | After a cask install, remove `com.apple.quarantine` from its `.app` validation path, only when Gatekeeper accepts the app |
+| `homebrewAutoRemoveQuarantineCLI` | `"true"` | After a cask install, remove `com.apple.quarantine` from its command-line binary (non-`.app` validation path, symlinks resolved), only when it's a Mach-O signed with Developer ID Application and hardened runtime |
 | `homebrewAddShellEnvironmentToZprofile` | `"true"` | Apple silicon only: after the last Homebrew item (before the first Jamf policy item), append `eval "$(/opt/homebrew/bin/brew shellenv)"` to the logged-in user's `~/.zprofile` (as that user) so Homebrew precedes `/usr/bin` |
 | `organizationOverlayiconURL` | swiftDialog logo | Overlay icon URL |
 | `mainDialogIcon` | GitHub raw `SYM_icon.png` URL | Main dialog icon |
@@ -472,6 +473,6 @@ Item IDs must be unique across `installomatorLabels`, `jamfPolicyItems`, and `ho
 
 ---
 
-**Version:** 2.0.0b3  
+**Version:** 2.0.0b4  
 **Date:** 18-Nov-2026  
 **Author:** Dan K. Snelson (@dan-snelson)

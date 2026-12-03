@@ -16,7 +16,7 @@
 #
 # HISTORY
 #
-# Version 2.0.0b3, 18-Nov-2026, Dan K. Snelson (@dan-snelson)
+# Version 2.0.0b4, 03-Dec-2026, Dan K. Snelson (@dan-snelson)
 # - A fresh Mac (no Homebrew) now needs one run instead of two: Homebrew casks and formulae are no longer hidden when `brew` is missing; they're listed (interactive) or accepted (silent) and run after the Installomator `homebrew` label installs Homebrew
 # - When Homebrew items are selected, the Installomator `homebrew` label moves to the front of the run (interactive mode sorts by display name; silent mode keeps CSV order); when Homebrew is missing and the label isn't selected (or isn't in the Parameter 5 allowlist), SYM-Lite adds it
 # - When Homebrew items are selected, Jamf policy items run after them (keeping their relative order), so a policy that checks the user's login shell sees Homebrew's tools
@@ -28,6 +28,10 @@
 # - **Breaking:** selection and completion dialog height (`dialogHeight`) moved from Parameter 6 to Parameter 8; update Jamf policies that set Parameter 6 to a height (otherwise the number becomes the selection dialog title and the height falls back to `675`)
 # - Parameter 6 sets the selection dialog title (default: `Setup Your Mac Lite: Developer Edition`); it also titles the "No selectable items" dialog
 # - Parameter 7 replaces the selection dialog's built-in greeting, verbatim (swiftDialog renders `\n` and Markdown); "Select at least one item" is still appended; silent mode ignores Parameters 6 and 7
+# - Homebrew cask command-line binaries (e.g., `claude`, `codex`, `op`): after install, SYM-Lite removes `com.apple.quarantine` from the real file (symlinks resolved) as the logged-in user, only when it's a Mach-O signed with Developer ID Application and hardened runtime; otherwise it logs a `[WARNING]` and keeps the flag; this prevents a hidden Gatekeeper prompt (a ~5-minute block, then kill) when a later Jamf policy runs the binary and the online notarization check fails (e.g., behind a TLS-inspecting proxy); disable with `homebrewAutoRemoveQuarantineCLI="false"`; `.app` handling (`homebrewAutoRemoveQuarantine`) is unchanged
+# - Homebrew commands set `HOMEBREW_NO_INSTALL_CLEANUP=1`, so an install no longer prunes other formulae or the user's caches
+# - swiftDialog Inspect Mode output no longer leaks unprefixed `[SWIFTDIALOG]` lines into the Jamf policy log
+# - "Dialog did not close … requesting quit" now logs as `[INFO]` (was `[WARNING]`); Total Elapsed Time is logged once (was twice)
 #
 ####################################################################################################
 
@@ -44,7 +48,7 @@ setopt NONOMATCH
 setopt TYPESET_SILENT
 
 # Script Version
-scriptVersion="2.0.0b3"
+scriptVersion="2.0.0b4"
 
 # Script Human-readable Name
 humanReadableScriptName="Setup Your Mac Lite: Developer Edition"
@@ -119,6 +123,9 @@ homebrewAutoTrustItems="true"
 
 # Remove Apple's quarantine flag from installed Homebrew cask apps (only when Gatekeeper accepts the app)
 homebrewAutoRemoveQuarantine="false"
+
+# Remove Apple's quarantine flag from installed Homebrew cask command-line binaries (only when signed with Developer ID and hardened runtime)
+homebrewAutoRemoveQuarantineCLI="true"
 
 # Add `brew shellenv` to the logged-in user's ~/.zprofile (Apple silicon only) so Homebrew precedes /usr/bin
 homebrewAddShellEnvironmentToZprofile="true"
@@ -392,13 +399,15 @@ function runAsUser() {
     /usr/bin/sudo -u "${user}" "$@"
 }
 
+# Output is discarded: swiftDialog's `[SWIFTDIALOG] readiness_file:` / `published_session:` stdout lines
+# leaked unprefixed into the Jamf policy log; the only caller (Inspect Mode launch) never reads stdout
 function launchAsUserInBackground() {
     local user="$1"
     shift
     local userID=""
 
     if [[ -z "${user}" ]]; then
-        "$@" &
+        "$@" >/dev/null 2>&1 &
         dialogPID=$!
         return 0
     fi
@@ -409,7 +418,7 @@ function launchAsUserInBackground() {
         return 1
     fi
 
-    /bin/launchctl asuser "${userID}" /usr/bin/sudo -u "${user}" "$@" &
+    /bin/launchctl asuser "${userID}" /usr/bin/sudo -u "${user}" "$@" >/dev/null 2>&1 &
     dialogPID=$!
 }
 
@@ -1450,6 +1459,7 @@ function getHomebrewCacheDirectory() {
 
 # Shared `env` prefix for every brew command run as the logged-in user
 # HOMEBREW_NO_SUDO=1 makes brew fail instead of prompting for a password (e.g., non-admin or EPM-managed sudo)
+# HOMEBREW_NO_INSTALL_CLEANUP=1 stops install-time `brew cleanup` from pruning other Cellar formulae and the user's caches
 function setHomebrewCommandEnvironment() {
     homebrewCommandEnvironment=(
         /usr/bin/env
@@ -1460,6 +1470,7 @@ function setHomebrewCommandEnvironment() {
         HOMEBREW_CACHE="$(getHomebrewCacheDirectory)"
         NONINTERACTIVE=1
         HOMEBREW_NO_SUDO=1
+        HOMEBREW_NO_INSTALL_CLEANUP=1
         HOMEBREW_NO_ENV_HINTS=1
     )
 }
@@ -3140,9 +3151,88 @@ function trustHomebrewItemIfNeeded() {
 
 
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
+# Remove Homebrew Cask CLI Quarantine
+# Input: Homebrew item ID, resolved validation path (non-`.app` cask)
+# Removes quarantine from the real file (symlinks resolved) as the logged-in user only when it is a
+# Mach-O signed with Developer ID Application and hardened runtime (`spctl` can't assess bare Mach-O)
+# # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
+
+function removeHomebrewCLIQuarantineIfNeeded() {
+    local homebrewID="$1"
+    local targetPath="$2"
+    local realPath=""
+    local fileType=""
+    local codesignVerification=""
+    local codesignExitCode=0
+    local codesignDetails=""
+    local quarantineExitCode=0
+
+    if [[ "${homebrewAutoRemoveQuarantineCLI:l}" != "true" ]]; then
+        return 0
+    fi
+
+    realPath="${targetPath:A}"
+
+    if [[ ! -f "${realPath}" ]]; then
+        warning "Not removing quarantine for '${homebrewID}': ${realPath} is not a regular file; quarantine kept"
+        return 1
+    fi
+
+    if ! /usr/bin/xattr -p com.apple.quarantine "${realPath}" >/dev/null 2>&1; then
+        info "No quarantine flag on ${realPath}"
+        return 0
+    fi
+
+    fileType="$( /usr/bin/file -b "${realPath}" 2>&1 )"
+
+    if [[ "${fileType}" != *Mach-O* ]]; then
+        warning "Not removing quarantine for '${homebrewID}': ${realPath} is not a Mach-O binary (${fileType}); quarantine kept"
+        return 1
+    fi
+
+    codesignVerification="$( /usr/bin/codesign --verify --strict --verbose=2 -R='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "${realPath}" 2>&1 )"
+    codesignExitCode=$?
+
+    if [[ ${codesignExitCode} -ne 0 ]]; then
+        warning "Code signature check failed for '${homebrewID}' (${realPath}); quarantine kept: ${codesignVerification//$'\n'/ }"
+        return 1
+    fi
+
+    codesignDetails="$( /usr/bin/codesign -dv --verbose=2 "${realPath}" 2>&1 )"
+
+    if ! print -r -- "${codesignDetails}" | /usr/bin/grep -Eq '^Authority=Developer ID Application: '; then
+        warning "Not removing quarantine for '${homebrewID}': ${realPath} is not signed with a Developer ID Application certificate; quarantine kept"
+        return 1
+    fi
+
+    if ! print -r -- "${codesignDetails}" | /usr/bin/grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)'; then
+        warning "Not removing quarantine for '${homebrewID}': ${realPath} hardened runtime not enabled; quarantine kept"
+        return 1
+    fi
+
+    info "Developer ID + hardened runtime verified for '${homebrewID}' (${realPath})"
+
+    runAsUser "${loggedInUser}" /usr/bin/xattr -d com.apple.quarantine "${realPath}" 2>&1 | while IFS= read -r quarantineOutputLine; do
+        logComment "Homebrew (quarantine:${homebrewID}): ${quarantineOutputLine}"
+    done
+    quarantineExitCode=${pipestatus[1]}
+
+    if [[ ${quarantineExitCode} -ne 0 ]]; then
+        warning "Quarantine removal failed for '${homebrewID}' (exit code: ${quarantineExitCode})"
+        return 1
+    fi
+
+    info "Removed quarantine flag from ${realPath}"
+    return 0
+}
+
+
+
+# # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 # Remove Homebrew Quarantine (Optional)
 # Input: Homebrew item ID, brew mode (cask|formula), resolved validation path
 # Only cask `.app` bundles; quarantine is removed as the logged-in user only after Gatekeeper accepts the app
+# Non-`.app` casks (command-line binaries) go to removeHomebrewCLIQuarantineIfNeeded()
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 
 function removeHomebrewQuarantineIfNeeded() {
@@ -3152,6 +3242,11 @@ function removeHomebrewQuarantineIfNeeded() {
     local gatekeeperAssessment=""
     local gatekeeperExitCode=0
     local quarantineExitCode=0
+
+    if [[ "${brewMode}" == "cask" && "${targetPath}" != *.app ]]; then
+        removeHomebrewCLIQuarantineIfNeeded "${homebrewID}" "${targetPath}"
+        return $?
+    fi
 
     if [[ "${homebrewAutoRemoveQuarantine:l}" != "true" ]]; then
         return 0
@@ -3539,7 +3634,7 @@ function executeSYMLiteItems() {
         done
 
         if kill -0 "${dialogPID}" 2>/dev/null; then
-            warning "Dialog did not close after ${maxWait} seconds; requesting quit"
+            info "Dialog did not close after ${maxWait} seconds; requesting quit"
             closeInspectMode "timeout waiting for Continue"
         fi
 
@@ -3803,8 +3898,6 @@ else
         promptForRestart
     fi
 fi
-
-info "SYM-Lite execution complete - Total Elapsed Time: $(formattedElapsedTime)"
 
 if [[ ${#failedItems[@]} -gt 0 ]]; then
     errorOut "${#failedItems[@]} item(s) failed: ${(j:, :)failedItems}"
